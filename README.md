@@ -69,6 +69,10 @@ To shut down a VM started by an app shortcut, run `./app foot` and then
 `sudo poweroff` in the guest terminal. From GNOME, a shortcut on another host
 can use `/absolute/path/to/nix-dev/app betterspice` as its `Exec` command.
 
+Registered command-line tools accept pipes and return their guest exit code.
+For example, `printf 'input\n' | ./app run sha256sum` hashes the input inside the
+guest. See [AGENTS.md](AGENTS.md) for adding GUI apps and command-line tools.
+
 ## Guest state and isolation
 
 | Command | Behavior |

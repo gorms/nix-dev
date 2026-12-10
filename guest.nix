@@ -31,6 +31,10 @@ let
     printf 'OK\n'
     exec "$app" </dev/null >&2
   '';
+  cliApps = {
+    sha256sum = lib.getExe' pkgs.coreutils "sha256sum";
+  };
+  cliRegistry = pkgs.writeText "nix-dev-cli.json" (builtins.toJSON cliApps);
 in
 {
   imports = [ (modulesPath + "/profiles/qemu-guest.nix") ];
@@ -94,6 +98,26 @@ in
     socketConfig = {
       ListenStream = "vsock::31317";
       Accept = true;
+    };
+  };
+  systemd.sockets.nix-dev-cli = {
+    wantedBy = [ "sockets.target" ];
+    unitConfig.ConditionKernelCommandLine = "nixdev.launch=1";
+    socketConfig = {
+      ListenStream = "vsock::31318";
+      Accept = true;
+    };
+  };
+  systemd.services."nix-dev-cli@" = {
+    description = "Stream a registered development CLI";
+    after = [ "work.mount" ];
+    serviceConfig = {
+      User = "dev";
+      WorkingDirectory = "/home/dev";
+      StandardInput = "socket";
+      StandardOutput = "null";
+      StandardError = "journal";
+      ExecStart = "${lib.getExe pkgs.python3} ${./cli_rpc.py} ${cliRegistry}";
     };
   };
   systemd.services."nix-dev-launch@" = {

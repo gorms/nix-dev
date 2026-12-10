@@ -17,6 +17,7 @@ docker run --rm --device /dev/kvm \
     --mount "type=bind,src=$repo/flake.nix,dst=/src/flake.nix,readonly" \
     --mount "type=bind,src=$repo/flake.lock,dst=/src/flake.lock,readonly" \
     --mount "type=bind,src=$repo/guest.nix,dst=/src/guest.nix,readonly" \
+    --mount "type=bind,src=$repo/cli_rpc.py,dst=/src/cli_rpc.py,readonly" \
     --mount "type=bind,src=$state/images,dst=/images" \
     --mount "type=bind,src=$state/boot,dst=/boot-artifacts" \
     --mount "type=bind,src=$state/crosvm-runtime/store,dst=/runtime" \
