@@ -1,1 +1,81 @@
-# nix-dev
+# NixOS dev VM on Arch
+
+Run NixOS apps as individual Wayland windows on the Arch desktop. crosvm and
+`wl-cross-domain-proxy` use virtio-gpu to carry Wayland messages and share
+compatible buffers with the host compositor. The AMD DRM native context lets
+guest Mesa render on the host Radeon without taking the GPU away from Arch.
+Guest graphics traffic stays on the virtual GPU device. [crosvm][crosvm] · [Wayland proxy][proxy]
+
+## Setup
+
+On x86-64 Arch with an AMD GPU, use a Wayland session and run with access to
+`/dev/kvm`, the GPU render node (default `/dev/dri/renderD128`), and `/dev/udmabuf`.
+If `/dev/udmabuf` is missing, load the `udmabuf` kernel module. On a fresh host,
+install these packages from the official Arch repositories.
+
+```sh
+sudo pacman -Syu --needed bubblewrap docker qemu-base
+```
+
+With Docker available and the daemon running, build the guest and run it from
+your Wayland session.
+
+```sh
+./build
+./vm
+```
+
+The build uses a digest-pinned Nix container and the Nixpkgs and proxy revisions
+in `flake.lock`. It exports the bootable disk, the guest boot files, and the
+pinned crosvm and Mesa runtime into `.vm/`. It caches build dependencies in the
+Docker volume `nix-dev-store`. Arch only needs Docker during the build.
+
+`./vm` opens a **Nix dev VM** Foot terminal on your desktop. Launch additional
+Wayland apps from that terminal. You can also launch apps from the host terminal
+that ran `./vm` once it shows the guest's serial prompt. Run `sudo poweroff`
+inside the guest to shut down. To reopen Foot after closing the last window,
+run `sudo systemctl start nix-dev-window.service` at the guest serial prompt.
+On the original Arch host, **Nix dev VM** is also available in the GNOME app
+launcher. Its local desktop entry runs `vm` in a terminal so the serial console
+is available during startup and recovery. To add the same entry on another
+GNOME host, use `kgx -- /absolute/path/to/nix-dev/vm` as its `Exec` command.
+
+## Guest state and isolation
+
+| Command | Behavior |
+| --- | --- |
+| `./vm` | Accelerated Wayland windows and a persistent disk overlay. |
+| `./vm --disposable` | Accelerated Wayland windows and temporary disk changes. |
+| `./vm --console --disposable` | QEMU serial console and temporary disk changes. The VM has no virtual GPU or Wayland connection. |
+| `./vm --console --network` | QEMU serial console with user-mode networking and the same persistent overlay. Shut it down before opening the guest in Wayland mode. |
+
+The default guest has no network interface, host folder mounts, or forwarded
+SSH agent. In Wayland mode, Bubblewrap gives crosvm a separate filesystem and
+network namespace with the guest disk, its runtime, the render devices, and
+the Wayland socket. This launcher uses that outer sandbox because crosvm's
+built-in GPU jail cannot find the pinned graphics libraries on Arch. The
+Wayland socket still exposes host compositor protocols to the guest. Use
+console mode for software you actively distrust. You can set `WAYLAND_DISPLAY`
+to a nested compositor's socket to keep its windows on that compositor.
+
+Add recurring apps to `environment.systemPackages` in `guest.nix` and run
+`./build` again. Each new base image starts with a fresh overlay. The earlier
+base and its overlay remain in `.vm` so you can recover any guest data before
+removing them. Keep backing files while their overlays are in use.
+
+## Check the graphics path
+
+From inside the guest, `wayland-info` checks the Wayland connection. Run
+`vulkaninfo --summary` and `vkcube --wsi wayland --c 30` to check Vulkan device
+selection and presentation. The tested Radeon 680M appeared as
+`AMD Ryzen 7 6800HS Creator Edition (RADV REMBRANDT)`. crosvm passed DMA-BUF
+file descriptors for the cube's buffers to GNOME's Wayland socket. The list
+may also include Mesa's software renderer. Apps select their own rendering path.
+
+Set `NIX_DEV_RENDER_NODE` if the AMD render node has a different number. QEMU
+with Rutabaga also forwarded ordinary Wayland windows on this host, but the
+Arch Gfxstream 0.1.2 backend crashed during Vulkan initialization with the
+pinned guest Mesa. The graphical launcher uses crosvm and virglrenderer.
+
+[crosvm]: https://crosvm.dev/book/devices/wayland.html
+[proxy]: https://codeberg.org/drakulix/wl-cross-domain-proxy

@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+state="$repo/.vm"
+image=nixos/nix:2.36.0@sha256:746280551ddc1c72177d1a597c05eacac86dfaa18d5d649bf86411278bcd5470
+mkdir -p -- "$state/images" "$state/boot" "$state/crosvm-runtime/store"
+exec 9>"$state/build.lock"
+flock 9
+
+docker run --rm --device /dev/kvm \
+    --mount "type=bind,src=$repo/flake.nix,dst=/src/flake.nix,readonly" \
+    --mount "type=bind,src=$repo/flake.lock,dst=/src/flake.lock,readonly" \
+    --mount "type=bind,src=$repo/guest.nix,dst=/src/guest.nix,readonly" \
+    --mount "type=bind,src=$state/images,dst=/images" \
+    --mount "type=bind,src=$state/boot,dst=/boot-artifacts" \
+    --mount "type=bind,src=$state/crosvm-runtime/store,dst=/runtime" \
+    --mount type=volume,src=nix-dev-store,dst=/nix \
+    --env "IMAGE_OWNER=$(id -u):$(id -g)" --entrypoint bash "$image" -euc '
+        outputs=$(nix --extra-experimental-features "nix-command flakes" \
+            build path:/src# path:/src#guest-boot path:/src#host-runtime --option sandbox false --no-link \
+            --no-write-lock-file --print-out-paths)
+        mapfile -t paths <<<"$outputs"
+        for path in "${paths[@]}"; do
+            case "$path" in
+                *-nix-dev) disk=$path ;;
+                *-nix-dev-boot) boot=$path ;;
+                *-nix-dev-host) host=$path ;;
+            esac
+        done
+        output="${disk##*/}.qcow2"
+        profile="${disk##*/}.${boot##*/}.${host##*/}"
+        crosvm=$(readlink -f -- "$host/crosvm")
+        mesa=$(readlink -f -- "$host/mesa")
+        needed=$(nix-store -qR "$crosvm" "$mesa")
+        while read -r path; do
+            if [[ ! -e /runtime/${path##*/} && ! -L /runtime/${path##*/} ]]; then
+                staging=$(mktemp -d /runtime/.store.XXXXXXXX)
+                cp -a -- "$path" "$staging/"
+                chown -hR "$IMAGE_OWNER" "$staging/${path##*/}"
+                mv -T -- "$staging/${path##*/}" "/runtime/${path##*/}"
+                rmdir -- "$staging"
+            fi
+        done <<<"$needed"
+        if [[ ! -e /images/$output ]]; then
+            disk_stage=$(mktemp /images/.image.XXXXXXXX)
+            trap '\''rm -f -- "$disk_stage"'\'' EXIT
+            cp --sparse=always -- "$disk/nixos.qcow2" "$disk_stage"
+            chmod 0444 "$disk_stage"
+            chown "$IMAGE_OWNER" "$disk_stage"
+            mv -T -- "$disk_stage" "/images/$output"
+            trap - EXIT
+        fi
+        if [[ ! -d /boot-artifacts/$profile ]]; then
+            staging=$(mktemp -d /boot-artifacts/.boot.XXXXXXXX)
+            cp -L -- "$boot/kernel" "$boot/initrd" "$boot/params" "$staging/"
+            printf "%s\n" "$crosvm" > "$staging/crosvm"
+            printf "%s\n" "$mesa" > "$staging/mesa"
+            ln -s -- "../../images/$output" "$staging/base.qcow2"
+            chown -hR "$IMAGE_OWNER" "$staging"
+            mv -T -- "$staging" "/boot-artifacts/$profile"
+        fi
+        printf "%s\n" "$profile"
+    ' >"$state/built-profile"
+
+profile=$(cat -- "$state/built-profile")
+[[ -n $profile && $profile != */* && -f "$state/boot/$profile/base.qcow2" ]]
+ln -sfn -- "boot/$profile" "$state/current.new"
+mv -Tf -- "$state/current.new" "$state/current"
+printf 'Built %s\n' "$(realpath -- "$state/current/base.qcow2")"

@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+state="$repo/.vm"
+mode=wayland
+disposable=false
+network=false
+
+while (($#)); do
+    case $1 in
+        --console) mode=console ;;
+        --disposable) disposable=true ;;
+        --network) network=true ;;
+        --help)
+            printf 'Usage: %s [--disposable] [--console [--network]]\n' "${0##*/}"
+            exit 0
+            ;;
+        *) printf 'Unknown option: %s\n' "$1" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+if $network && [[ $mode != console ]]; then
+    printf '%s\n' '--network requires --console.' >&2
+    exit 2
+fi
+
+if [[ ! -f "$state/current/base.qcow2" ]]; then
+    printf 'Build the guest image with %s/build first.\n' "$repo" >&2
+    exit 1
+fi
+boot=$(realpath -- "$state/current")
+base=$(realpath -- "$boot/base.qcow2")
+
+if [[ $mode == wayland ]]; then
+    socket=${WAYLAND_DISPLAY:-wayland-0}
+    if [[ $socket != /* ]]; then
+        socket=${XDG_RUNTIME_DIR:?Run this from your Wayland session}/$socket
+    fi
+    if [[ ! -S $socket ]]; then
+        printf 'Wayland socket is unavailable: %s\n' "$socket" >&2
+        exit 1
+    fi
+    render_node=${NIX_DEV_RENDER_NODE:-/dev/dri/renderD128}
+    if [[ ! -c $render_node || ! -r $render_node || ! -w $render_node ]]; then
+        printf 'The GPU render node is unavailable: %s\n' "$render_node" >&2
+        exit 1
+    fi
+fi
+
+if $disposable; then
+    temporary=$(mktemp -d "$state/.instance.XXXXXXXX")
+    disk="$temporary/disk.qcow2"
+    trap 'rm -f -- "$disk"; rmdir -- "$temporary"' EXIT
+else
+    disk="$state/${base##*/}.overlay"
+    exec 9>"$disk.lock"
+    if ! flock -n 9; then
+        printf '%s\n' 'The persistent guest is already running. Use --disposable for a second instance.' >&2
+        exit 1
+    fi
+fi
+if [[ ! -e $disk ]]; then
+    qemu-img create -q -f qcow2 -F qcow2 -b "$base" "$disk"
+fi
+
+if [[ $mode == console ]]; then
+    nic=(-nic none)
+    if $network; then
+        nic=(-nic 'user,model=virtio-net-pci')
+    fi
+    qemu-system-x86_64 -name nix-dev -no-user-config -nodefaults -machine q35,accel=kvm \
+        -cpu host -smp 4 -m 4G -display none -serial mon:stdio \
+        -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny \
+        -device virtio-rng-pci -device virtio-blk-pci,drive=os \
+        -drive "if=none,id=os,format=qcow2,file=${disk//,/,,}" "${nic[@]}"
+    exit
+fi
+
+crosvm=$(cat -- "$boot/crosvm")
+mesa=$(cat -- "$boot/mesa")
+
+# Bubblewrap provides the outer sandbox, including the Nix store paths needed by the GPU backend.
+bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --unshare-net --disable-userns --die-with-parent \
+    --proc /proc --dev /dev --tmpfs /tmp --clearenv --setenv HOME /tmp \
+    --ro-bind /sys /sys --dev-bind /dev/kvm /dev/kvm \
+    --dev-bind "$render_node" "$render_node" --dev-bind /dev/udmabuf /dev/udmabuf \
+    --ro-bind "$socket" /run/host-wayland --ro-bind "$boot" /boot \
+    --ro-bind "$base" "$base" --bind "$disk" /disk.qcow2 \
+    --ro-bind "$state/crosvm-runtime/store" /nix/store \
+    --symlink "$mesa" /run/opengl-driver \
+    --setenv LIBGL_DRIVERS_PATH "$mesa/lib/dri" \
+    --setenv __EGL_VENDOR_LIBRARY_FILENAMES "$mesa/share/glvnd/egl_vendor.d/50_mesa.json" \
+    --setenv VK_DRIVER_FILES "$mesa/share/vulkan/icd.d/radeon_icd.x86_64.json" \
+    "$crosvm/bin/crosvm" --no-syslog run --disable-sandbox --cpus 4 --mem 4096 \
+    --block /disk.qcow2,ro=false --initrd /boot/initrd --params "$(cat -- "$boot/params")" \
+    --serial type=stdout,stdin=true,console=true --wayland-sock /run/host-wayland \
+    --gpu 'backend=virglrenderer,context-types=cross-domain:drm:venus:virgl2,egl=true,glx=false,surfaceless=true,vulkan=true,displays=[[hidden=true]]' \
+    /boot/kernel
