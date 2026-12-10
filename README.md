@@ -14,7 +14,7 @@ If `/dev/udmabuf` is missing, load the `udmabuf` kernel module. On a fresh host,
 install these packages from the official Arch repositories.
 
 ```sh
-sudo pacman -Syu --needed bubblewrap docker qemu-base
+sudo pacman -Syu --needed bubblewrap docker qemu-base virtiofsd
 ```
 
 With Docker available and the daemon running, build the guest and run it from
@@ -40,6 +40,35 @@ launcher. Its local desktop entry runs `vm` in a terminal so the serial console
 is available during startup and recovery. To add the same entry on another
 GNOME host, use `kgx -- /absolute/path/to/nix-dev/vm` as its `Exec` command.
 
+## Development workspace and app shortcuts
+
+When you've chosen a dedicated project directory, put its absolute host path
+on a single line in `~/.config/nix-dev/dev-dir`. Create the config directory
+first if it doesn't exist. The persistent Wayland guest mounts that directory
+read-write at `/work` each time it starts. Shut down the guest before changing
+the path. Leaving the config file absent leaves `/work` unmounted. On the
+original host, the configured directory is `~/dev/`.
+
+Everything you place in the shared directory is available to guest apps,
+including untracked files. Keep host keys and agent sockets outside it. Writes
+to `/work` go directly to the host directory. The disposable and serial modes
+omit the share.
+
+```sh
+./app betterspice
+```
+
+The **BetterSPICE (Nix dev VM)** GNOME shortcut runs that command. It starts
+the persistent guest when needed and sends the app name over virtio-vsock.
+The guest accepts BetterSPICE and Foot by name. The app starts in `/work` when
+the share is mounted and otherwise starts in the guest home directory. The
+guest image pins the BetterSPICE 1.1.0 app-only release by SHA-256.
+[BetterSPICE release][betterspice]
+
+To shut down a VM started by an app shortcut, run `./app foot` and then
+`sudo poweroff` in the guest terminal. From GNOME, a shortcut on another host
+can use `/absolute/path/to/nix-dev/app betterspice` as its `Exec` command.
+
 ## Guest state and isolation
 
 | Command | Behavior |
@@ -49,8 +78,8 @@ GNOME host, use `kgx -- /absolute/path/to/nix-dev/vm` as its `Exec` command.
 | `./vm --console --disposable` | QEMU serial console and temporary disk changes. The VM has no virtual GPU or Wayland connection. |
 | `./vm --console --network` | QEMU serial console with user-mode networking and the same persistent overlay. Shut it down before opening the guest in Wayland mode. |
 
-The default guest has no network interface, host folder mounts, or forwarded
-SSH agent. In Wayland mode, Bubblewrap gives crosvm a separate filesystem and
+The default guest has no network interface or forwarded SSH agent. In Wayland
+mode, Bubblewrap gives crosvm a separate filesystem and
 network namespace with the guest disk, its runtime, the render devices, and
 the Wayland socket. This launcher uses that outer sandbox because crosvm's
 built-in GPU jail cannot find the pinned graphics libraries on Arch. The
@@ -79,3 +108,4 @@ pinned guest Mesa. The graphical launcher uses crosvm and virglrenderer.
 
 [crosvm]: https://crosvm.dev/book/devices/wayland.html
 [proxy]: https://codeberg.org/drakulix/wl-cross-domain-proxy
+[betterspice]: https://github.com/arwidcool/BetterSPICE/releases/tag/betterspice-v1.1.0

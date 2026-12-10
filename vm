@@ -6,12 +6,14 @@ state="$repo/.vm"
 mode=wayland
 disposable=false
 network=false
+background=false
 
 while (($#)); do
     case $1 in
         --console) mode=console ;;
         --disposable) disposable=true ;;
         --network) network=true ;;
+        --background) background=true ;;
         --help)
             printf 'Usage: %s [--disposable] [--console [--network]]\n' "${0##*/}"
             exit 0
@@ -23,6 +25,10 @@ done
 
 if $network && [[ $mode != console ]]; then
     printf '%s\n' '--network requires --console.' >&2
+    exit 2
+fi
+if $background && { $disposable || [[ $mode != wayland ]]; }; then
+    printf '%s\n' '--background requires a persistent Wayland guest.' >&2
     exit 2
 fi
 
@@ -80,6 +86,58 @@ fi
 
 crosvm=$(cat -- "$boot/crosvm")
 mesa=$(cat -- "$boot/mesa")
+params="$(cat -- "$boot/params") nixdev.wayland=1"
+serial='type=stdout,stdin=true,console=true'
+if $background; then
+    params+=' nixdev.apps-only=1'
+    serial='type=stdout,console=true'
+fi
+
+mounts=()
+devices=()
+if ! $disposable; then
+    params+=' nixdev.launch=1'
+    mounts+=(--dev-bind /dev/vhost-vsock /dev/vhost-vsock)
+    devices+=(--vsock 'cid=42117')
+
+    config_home=${XDG_CONFIG_HOME:-$HOME/.config}
+    if [[ -f "$config_home/nix-dev/dev-dir" ]]; then
+        configured_dir=$(cat -- "$config_home/nix-dev/dev-dir")
+        if [[ $configured_dir != /* || ! -d $configured_dir ]]; then
+            printf 'Set a valid absolute development directory in %s.\n' "$config_home/nix-dev/dev-dir" >&2
+            exit 1
+        fi
+        share=$(realpath -- "$configured_dir")
+        for private_path in "$HOME/.ssh" "$HOME/.aws" "$HOME/.gnupg" "$config_home" "$repo"; do
+            private_path=$(realpath -m -- "$private_path")
+            if [[ "$private_path/" == "${share%/}/"* || "$share/" == "$private_path/"* ]]; then
+                printf 'Choose a dedicated project directory outside %s.\n' "$private_path" >&2
+                exit 1
+            fi
+        done
+        fs_runtime=$(mktemp -d "${XDG_RUNTIME_DIR:?Run this from your Wayland session}/nix-dev-share.XXXXXXXX")
+        /usr/lib/virtiofsd --shared-dir "$share" --socket-path "$fs_runtime/fs.sock" \
+            --tag nix-dev-work --cache never --posix-acl=never \
+            --translate-uid "map:1000:$(id -u):1" --translate-gid "map:100:$(id -g):1" &
+        fs_pid=$!
+        trap 'kill "$fs_pid" 2>/dev/null || true; wait "$fs_pid" 2>/dev/null || true; rm -f -- "$fs_runtime/fs.sock" "$fs_runtime/fs.sock.pid"; rmdir -- "$fs_runtime"' EXIT
+        for ((i=0; i<100; i++)); do
+            [[ ! -S "$fs_runtime/fs.sock" ]] || break
+            if ! kill -0 "$fs_pid" 2>/dev/null; then
+                printf 'virtiofsd could not export %s.\n' "$share" >&2
+                exit 1
+            fi
+            sleep 0.05
+        done
+        if [[ ! -S "$fs_runtime/fs.sock" ]]; then
+            printf '%s\n' 'Timed out waiting for virtiofsd.' >&2
+            exit 1
+        fi
+        mounts+=(--ro-bind "$fs_runtime" /run/dev-share)
+        devices+=(--vhost-user 'type=fs,socket=/run/dev-share/fs.sock')
+        params+=' nixdev.share=1'
+    fi
+fi
 
 # Bubblewrap provides the outer sandbox, including the Nix store paths needed by the GPU backend.
 bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --unshare-net --disable-userns --die-with-parent \
@@ -93,8 +151,9 @@ bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --unshare-net --d
     --setenv LIBGL_DRIVERS_PATH "$mesa/lib/dri" \
     --setenv __EGL_VENDOR_LIBRARY_FILENAMES "$mesa/share/glvnd/egl_vendor.d/50_mesa.json" \
     --setenv VK_DRIVER_FILES "$mesa/share/vulkan/icd.d/radeon_icd.x86_64.json" \
+    "${mounts[@]}" \
     "$crosvm/bin/crosvm" --no-syslog run --disable-sandbox --cpus 4 --mem 4096 \
-    --block /disk.qcow2,ro=false --initrd /boot/initrd --params "$(cat -- "$boot/params")" \
-    --serial type=stdout,stdin=true,console=true --wayland-sock /run/host-wayland \
+    --block /disk.qcow2,ro=false --initrd /boot/initrd --params "$params" \
+    --serial "$serial" --wayland-sock /run/host-wayland "${devices[@]}" \
     --gpu 'backend=virglrenderer,context-types=cross-domain:drm:venus:virgl2,egl=true,glx=false,surfaceless=true,vulkan=true,displays=[[hidden=true]]' \
     /boot/kernel

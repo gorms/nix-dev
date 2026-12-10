@@ -34,6 +34,7 @@
         host-runtime = pkgs.linkFarm "nix-dev-host" {
           crosvm = pkgs.crosvm;
           mesa = pkgs.mesa;
+          qemu = pkgs.qemu-utils;
         };
       };
     };

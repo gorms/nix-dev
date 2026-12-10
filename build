@@ -8,7 +8,12 @@ mkdir -p -- "$state/images" "$state/boot" "$state/crosvm-runtime/store"
 exec 9>"$state/build.lock"
 flock 9
 
+build_mount=()
+if [[ -n ${NIX_DEV_BUILD_TMPFS_SIZE:-} ]]; then
+    build_mount=(--tmpfs "/build:exec,size=$NIX_DEV_BUILD_TMPFS_SIZE,mode=0755")
+fi
 docker run --rm --device /dev/kvm \
+    "${build_mount[@]}" \
     --mount "type=bind,src=$repo/flake.nix,dst=/src/flake.nix,readonly" \
     --mount "type=bind,src=$repo/flake.lock,dst=/src/flake.lock,readonly" \
     --mount "type=bind,src=$repo/guest.nix,dst=/src/guest.nix,readonly" \
@@ -16,9 +21,12 @@ docker run --rm --device /dev/kvm \
     --mount "type=bind,src=$state/boot,dst=/boot-artifacts" \
     --mount "type=bind,src=$state/crosvm-runtime/store,dst=/runtime" \
     --mount type=volume,src=nix-dev-store,dst=/nix \
-    --env "IMAGE_OWNER=$(id -u):$(id -g)" --entrypoint bash "$image" -euc '
+    --env "IMAGE_OWNER=$(id -u):$(id -g)" \
+    --env "PRUNE_BUILD_CACHE=${NIX_DEV_PRUNE_BUILD_CACHE:-0}" --entrypoint bash "$image" -euc '
+        mkdir -p /build
         outputs=$(nix --extra-experimental-features "nix-command flakes" \
-            build path:/src# path:/src#guest-boot path:/src#host-runtime --option sandbox false --no-link \
+            build path:/src# path:/src#guest-boot path:/src#host-runtime --option sandbox false \
+            --option build-dir /build --no-link \
             --no-write-lock-file --print-out-paths)
         mapfile -t paths <<<"$outputs"
         for path in "${paths[@]}"; do
@@ -32,6 +40,13 @@ docker run --rm --device /dev/kvm \
         profile="${disk##*/}.${boot##*/}.${host##*/}"
         crosvm=$(readlink -f -- "$host/crosvm")
         mesa=$(readlink -f -- "$host/mesa")
+        if [[ $PRUNE_BUILD_CACHE == 1 ]]; then
+            roots=$(mktemp -d /nix/var/nix/gcroots/nix-dev-export.XXXXXXXX)
+            ln -s -- "$disk" "$boot" "$host" "$roots/"
+            nix-store --gc --max-freed 6442450944 >&2
+            rm -- "$roots/"*
+            rmdir -- "$roots"
+        fi
         needed=$(nix-store -qR "$crosvm" "$mesa")
         while read -r path; do
             if [[ ! -e /runtime/${path##*/} && ! -L /runtime/${path##*/} ]]; then
@@ -45,7 +60,7 @@ docker run --rm --device /dev/kvm \
         if [[ ! -e /images/$output ]]; then
             disk_stage=$(mktemp /images/.image.XXXXXXXX)
             trap '\''rm -f -- "$disk_stage"'\'' EXIT
-            cp --sparse=always -- "$disk/nixos.qcow2" "$disk_stage"
+            "$host/qemu/bin/qemu-img" convert -f qcow2 -O qcow2 "$disk/nixos.qcow2" "$disk_stage"
             chmod 0444 "$disk_stage"
             chown "$IMAGE_OWNER" "$disk_stage"
             mv -T -- "$disk_stage" "/images/$output"
