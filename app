@@ -18,7 +18,7 @@ UNIT = "nix-dev-desktop.service"
 CID = 42117
 GUI_PORT = 31317
 CLI_PORT = 31318
-APPLICATIONS = {"betterspice", "foot"}
+APPLICATIONS = {"betterspice", "elmergui", "foot", "solidcraft"}
 
 
 def connect(port):
@@ -84,7 +84,8 @@ def get_connection(port):
 if __name__ == "__main__":
     cli = len(sys.argv) >= 3 and sys.argv[1] == "run"
     if not cli and (len(sys.argv) != 2 or sys.argv[1] not in APPLICATIONS):
-        sys.exit(f"Usage: {sys.argv[0]} betterspice|foot\n       {sys.argv[0]} run TOOL [ARGS ...]")
+        apps = "|".join(sorted(APPLICATIONS))
+        sys.exit(f"Usage: {sys.argv[0]} {apps}\n       {sys.argv[0]} run TOOL [ARGS ...]")
     try:
         with get_connection(CLI_PORT if cli else GUI_PORT) as connection:
             if cli:

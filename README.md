@@ -54,24 +54,44 @@ including untracked files. Keep host keys and agent sockets outside it. Writes
 to `/work` go directly to the host directory. The disposable and serial modes
 omit the share.
 
-```sh
-./app betterspice
-```
+| GNOME shortcut | Host command | Guest build |
+| --- | --- | --- |
+| BetterSPICE (Nix dev VM) | `./app betterspice` | [BetterSPICE 1.1.0 app-only][betterspice] |
+| ElmerGUI (Nix dev VM) | `./app elmergui` | [Elmer FEM 26.2.1][elmer] with Qt 6, MPI, and OpenMP |
+| SolidCraft (Nix dev VM) | `./app solidcraft` | [SolidCraft 0.55.0][solidcraft] |
 
-The **BetterSPICE (Nix dev VM)** GNOME shortcut runs that command. It starts
-the persistent guest when needed and sends the app name over virtio-vsock.
-The guest accepts BetterSPICE and Foot by name. The app starts in `/work` when
-the share is mounted and otherwise starts in the guest home directory. The
-guest image pins the BetterSPICE 1.1.0 app-only release by SHA-256.
-[BetterSPICE release][betterspice]
+The shortcuts start the persistent guest when needed and send the app name
+over virtio-vsock. The app starts in `/work` when the share is mounted and
+otherwise starts in the guest home directory. The guest pins the upstream
+artifacts by SHA-256.
+
+ElmerGUI uses Qt's Wayland text-input-v2 setting for compatibility with the
+pinned Wayland proxy. The graphics backend uses Wayland EGL.
 
 To shut down a VM started by an app shortcut, run `./app foot` and then
 `sudo poweroff` in the guest terminal. From GNOME, a shortcut on another host
-can use `/absolute/path/to/nix-dev/app betterspice` as its `Exec` command.
+can use an absolute path to `app` followed by the app name as its `Exec`
+command.
 
 Registered command-line tools accept pipes and return their guest exit code.
 For example, `printf 'input\n' | ./app run sha256sum` hashes the input inside the
 guest. See [AGENTS.md](AGENTS.md) for adding GUI apps and command-line tools.
+
+```sh
+./app run ElmerGrid 1 2 /work/mesh.grd
+./app run ElmerSolver /work/case.sif
+./app run solidcraft-cli run - --out /work/bracket.step < ~/dev/bracket.json
+```
+
+CLI commands also start in `/work` when mounted. Use guest paths for
+arguments. The original host also provides `vm-elmergrid`,
+`vm-elmersolver`, and `vm-solidcraft-cli` in `~/.local/bin`.
+An MCP client can start a headless SolidCraft session with
+`./app run solidcraft-cli mcp --headless` as its stdio command. To connect
+to a particular guest window, start `solidcraft --control 7878` in the
+guest terminal and use `./app run solidcraft-cli mcp --connect 127.0.0.1:7878`
+as the host command. The control port is on the guest loopback interface.
+The online Workshop requires network access.
 
 ## Guest state and isolation
 
@@ -113,3 +133,5 @@ pinned guest Mesa. The graphical launcher uses crosvm and virglrenderer.
 [crosvm]: https://crosvm.dev/book/devices/wayland.html
 [proxy]: https://codeberg.org/drakulix/wl-cross-domain-proxy
 [betterspice]: https://github.com/arwidcool/BetterSPICE/releases/tag/betterspice-v1.1.0
+[elmer]: https://github.com/ElmerCSC/elmerfem/releases/tag/release-26.2.1
+[solidcraft]: https://github.com/tangency-labs/solidcraft/releases/tag/v0.55.0
